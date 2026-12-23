@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A10000000000000000000012 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* LICENSE */; };
 		A30000000000000000000001 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000003 /* ZIPFoundation */; };
 		A30000000000000000000002 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = A30000000000000000000004 /* SwiftSoup */; };
 /* End PBXBuildFile section */
@@ -22,6 +23,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		A10000000000000000000013 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE; path = ../LICENSE; sourceTree = SOURCE_ROOT; };
 		A1000000000000000000000F /* LearnBook.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LearnBook.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000002 /* LearnBookTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = LearnBookTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -77,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000011 /* LearnBook */,
+				A10000000000000000000013 /* LICENSE */,
 				A20000000000000000000003 /* LearnBookTests */,
 				A10000000000000000000010 /* Products */,
 			);
@@ -189,6 +192,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000012 /* LICENSE in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

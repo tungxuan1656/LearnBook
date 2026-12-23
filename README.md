@@ -15,7 +15,7 @@ LearnBook supports English and Vietnamese and runs on iOS, iPadOS, and macOS 26.
 
 ## Read Your First Book
 
-There is no public installer yet. [Build and run LearnBook](#build-from-source) to get started. You don't need an account, an API key, or a network connection to read, search, and take notes once your file is on the device.
+On iPhone or iPad, download the IPA from [GitHub Releases](https://github.com/tungxuan1656/LearnBook/releases/latest) and follow the sideloading instructions there. On Mac, [build and run LearnBook from source](#build-from-source). You don't need an account, API key, or network connection to read, search, and take notes once your file is on the device.
 
 1. Open **Library** and tap **+** to import a DRM-free EPUB or a PDF that doesn't require a password. To follow the screenshots, download the EPUB edition of [Alice's Adventures in Wonderland](https://www.gutenberg.org/ebooks/11) and open Chapter I, **Down the Rabbit-Hole**, from the table of contents.
 2. Open the book and use the search button to find a passage. For EPUB, use **Reading Appearance** to change the font, size, spacing, or theme. PDFs keep their original page layout.
