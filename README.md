@@ -110,4 +110,4 @@ IPAD_DEST='platform=iOS Simulator,id=<iPad UUID>' ./init.sh
 
 LearnBook's Learn mode was inspired by [LearnHarness](https://github.com/amosblomqvist/learnharness) by Amos Blomqvist. Its study engine uses [Pi](https://github.com/earendil-works/pi), and parts of the native engine integration are adapted from [pi-ios](https://github.com/Reindeer-AI/pi-ios) by Reindeer AI.
 
-LearnBook is source-available. Its original code is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE). For a commercial license, contact [tungxuan.work10@gmail.com](mailto:tungxuan.work10@gmail.com?subject=LearnBook%20commercial%20licensing). [Third-party components and bundled fonts](THIRD_PARTY_NOTICES.md) retain their own licenses.
+Copyright (c) 2026 Tung Doan. LearnBook's original code is licensed under the [Apache License 2.0](LICENSE). The license permits commercial use and redistribution under its terms. [Third-party components and bundled fonts](THIRD_PARTY_NOTICES.md) retain their own licenses.
