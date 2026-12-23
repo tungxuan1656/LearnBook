@@ -11,7 +11,19 @@ LearnBook supports English and Vietnamese and runs on iOS, iPadOS, and macOS 26.
 
 *Reading and studying a Chapter I excerpt from [Alice's Adventures in Wonderland](https://www.gutenberg.org/ebooks/11) by Lewis Carroll. The Learn screenshot was captured using a local mock AI server; LearnBook does not include an offline AI demo.*
 
-[Read your first book](#read-your-first-book) · [How Learn works](#how-learn-works) · [Set up AI](#set-up-ai) · [Listen to an EPUB](#listen-to-an-epub) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source)
+[Features](#feature-checklist) · [Read your first book](#read-your-first-book) · [How Learn works](#how-learn-works) · [Set up AI](#set-up-ai) · [Listen to an EPUB](#listen-to-an-epub) · [Troubleshooting](#troubleshooting) · [Build from source](#build-from-source) · [Changelog](CHANGELOG.md)
+
+## Feature Checklist
+
+- [x] **Offline library:** Import DRM-free EPUBs and password-free PDFs, search the text, and resume where you left off.
+- [x] **Reader and notes:** Customize EPUB appearance, highlight or annotate selectable text, and export annotations as Markdown.
+- [x] **Chat:** Ask about passages or attached books, open source citations, and use Spoiler Guard to limit access to unread sections.
+- [x] **Learn and Practice:** Review an adaptive lesson plan, answer one question at a time, try separate exercises, and save concepts locally in the Knowledge Library.
+- [x] **Your AI provider:** Connect a hosted or self-hosted OpenAI-compatible endpoint for Chat, Learn, and Practice.
+- [x] **EPUB Read Aloud:** Follow the transcript while a separately configured VieNeu-TTS server reads Vietnamese text aloud.
+- [x] **English and Vietnamese:** Switch the interface language in Settings on iPhone, iPad, and Mac.
+
+Cloud sync, OCR for scanned PDFs, and PDF Read Aloud are not included. See the [roadmap](tasks/index.md) for follow-up work.
 
 ## Read Your First Book
 
