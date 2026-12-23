@@ -31,8 +31,9 @@ xcuserdata/
 Package.resolved
 !apps/LearnBook.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
-# CodeGraph cache (generated)
+# Local tooling and caches
 .codegraph/
+/.tools/
 
 # Env / secrets
 *.env

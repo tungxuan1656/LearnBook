@@ -33,5 +33,5 @@ jobs:
           npm test
       - name: Check Swift format and lint
         run: |
-          brew install swiftformat swiftlint
+          bash scripts/setup.sh --tools-only
           ./init.sh --quick

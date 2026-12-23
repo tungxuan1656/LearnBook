@@ -44,8 +44,18 @@ require_tool() {
   fi
 }
 
-run_check require_tool swiftformat
-run_check swiftformat --lint apps --verbose
+swiftformat_version=$(< scripts/swiftformat.version)
+swiftformat_bin=swiftformat
+if [ -x .tools/swiftformat ]; then
+  swiftformat_bin=.tools/swiftformat
+fi
+run_check require_tool "$swiftformat_bin"
+installed_version=$("$swiftformat_bin" --version)
+if [ "$installed_version" != "$swiftformat_version" ]; then
+  echo "SwiftFormat $swiftformat_version required; found $installed_version. Run bash scripts/setup.sh." >&2
+  exit 1
+fi
+run_check "$swiftformat_bin" --lint apps --verbose
 
 run_check require_tool swiftlint
 run_check swiftlint lint --strict apps

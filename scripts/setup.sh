@@ -13,7 +13,12 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
-echo -e "${BLUE}==> LearnBook setup: SwiftLint + SwiftFormat + githooks${NC}"
+case "${1:-}" in
+    "" | --tools-only) ;;
+    *) echo "Usage: bash scripts/setup.sh [--tools-only]" >&2; exit 2 ;;
+esac
+
+echo -e "${BLUE}==> LearnBook setup: SwiftLint + SwiftFormat${NC}"
 
 # Check Homebrew
 if ! command -v brew >/dev/null 2>&1; then
@@ -30,12 +35,27 @@ else
     echo -e "${GREEN}  swiftlint found: $(swiftlint version)${NC}"
 fi
 
-# Install swiftformat if missing
-if ! command -v swiftformat >/dev/null 2>&1; then
-    echo -e "${YELLOW}  swiftformat not found — installing via brew...${NC}"
-    brew install swiftformat
-else
-    echo -e "${GREEN}  swiftformat found: $(swiftformat --version)${NC}"
+version=$(< scripts/swiftformat.version)
+formatter=".tools/swiftformat"
+if [ ! -x "$formatter" ] || [ "$("$formatter" --version)" != "$version" ]; then
+    mkdir -p .tools
+    (
+        download=$(mktemp -d)
+        trap 'rm -f "$download/swiftformat.zip" "$download/swiftformat"; rmdir "$download"' EXIT
+        cd "$download"
+        curl -fsSL --retry 3 "https://github.com/nicklockwood/SwiftFormat/releases/download/$version/swiftformat.zip" \
+            -o swiftformat.zip
+        printf '%s  swiftformat.zip\n' '7cb1cb1fae04932047c7015441c543848e8e60e1572d808d080e0a1f1661114a' \
+            | shasum -a 256 -c -
+        unzip -q swiftformat.zip swiftformat
+        [ "$(./swiftformat --version)" = "$version" ]
+        install -m 755 swiftformat "$REPO_ROOT/$formatter"
+    )
+fi
+printf '  SwiftFormat %s: %s\n' "$version" "$formatter"
+
+if [ "${1:-}" = --tools-only ]; then
+    exit 0
 fi
 
 # Configure git hooks path
@@ -47,7 +67,7 @@ ls -l .githooks/pre-commit | awk '{print "  hook:", $1, $9}'
 
 echo ""
 echo -e "${GREEN}Setup complete!${NC}"
-echo -e "  ${YELLOW}swiftformat apps${NC} — format app and test Swift files"
+echo -e "  ${YELLOW}.tools/swiftformat apps${NC} — format app and test Swift files"
 echo -e "  ${YELLOW}./init.sh --quick${NC} — check Swift format and strict lint (CI/pre-commit)"
 echo ""
 echo -e "Pre-commit hook is active at ${BLUE}.githooks/pre-commit${NC} and will run on git commit."

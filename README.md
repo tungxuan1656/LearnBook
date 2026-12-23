@@ -87,7 +87,7 @@ Xcode copies the generated study engine into the app; the app does not run Node.
 
 ### Run the Checks
 
-These checks are for contributors; they are not required to try the app. With [Homebrew](https://brew.sh/) installed, run `bash scripts/setup.sh` to install SwiftLint and SwiftFormat and configure the Git hook. Then run:
+These checks are for contributors; they are not required to try the app. With [Homebrew](https://brew.sh/) installed, run `bash scripts/setup.sh` to install SwiftLint, download the [pinned SwiftFormat version](scripts/swiftformat.version) into `.tools/`, and configure the Git hook. Then run:
 
 - `./init.sh --quick` checks Swift formatting and lint. The pre-commit hook runs the same check when you stage app or test Swift files.
 - `./init.sh` also checks the engine and builds iPhone, iPad, and unsigned macOS, then runs the iPhone simulator tests. The default destinations are **iPhone 17 Pro (iOS 26.5)** and **iPad (iOS 26.2)**.
