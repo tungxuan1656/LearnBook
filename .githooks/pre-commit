@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The quick check reads files from disk, so refuse staged Swift files that differ from disk.
+git diff --cached --name-only -z --diff-filter=ACMR -- ':(top,glob)apps/**/*.swift' | (
+    has_staged_swift=0
+    while IFS= read -r -d '' file; do
+        has_staged_swift=1
+        if ! git --literal-pathspecs diff --quiet -- "$file"; then
+            printf '[pre-commit] Stage or set aside remaining changes to %s before committing.\n' "$file" >&2
+            exit 1
+        fi
+    done
+
+    if [ "$has_staged_swift" -eq 0 ]; then
+        echo '[pre-commit] No staged Swift app files; skipping format and lint checks.'
+        exit 0
+    fi
+
+    ./init.sh --quick
+)

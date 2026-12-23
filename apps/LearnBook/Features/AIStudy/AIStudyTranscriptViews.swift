@@ -1,0 +1,488 @@
+import SwiftUI
+
+struct AIStudyTranscriptListView: View {
+    @Bindable var viewModel: AIStudyViewModel
+    var onOpenSource: ((StudySourcePeekRequest) -> Void)?
+    var isComposerFocused = false
+    var onDismissKeyboard: (() -> Void)?
+    var onFollowUp: ((Int) -> Void)?
+    var onPractice: ((Int) -> Void)?
+    var onSaveKnowledge: ((StudyTranscriptItem) -> Void)?
+    @State private var scrollPosition = ScrollPosition()
+    @State private var isPinnedToBottom = true
+    @State private var lastOpenedSessionId: Int?
+
+    private var quizPlacement: StudyTranscriptQuizPlacement {
+        StudyTranscriptQuizPlacement.build(
+            items: viewModel.transcriptItems,
+            durableQuizzes: viewModel.quizzes,
+            liveQuizzes: viewModel.pendingLiveQuizzes,
+            hasMoreOlderTranscript: viewModel.hasMoreOlderTranscript
+        )
+    }
+
+    private var lessonPlacement: StudyTranscriptLessonPlacement {
+        StudyTranscriptLessonPlacement.build(
+            items: viewModel.transcriptItems,
+            durableProposals: viewModel.lessonProposals
+        )
+    }
+
+    private var isEmptyTranscript: Bool {
+        viewModel.transcriptItems.isEmpty
+            && !viewModel.isStreaming
+            && quizPlacement.fallbackQuizzes.isEmpty
+            && quizPlacement.liveQuizzes.isEmpty
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            let placement = quizPlacement
+            let lessons = lessonPlacement
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: DesignTokens.spacing12) {
+                    if viewModel.hasMoreOlderTranscript {
+                        loadOlderButton(proxy: proxy)
+                    }
+
+                    if viewModel.isBooting || viewModel.isLoadingTranscript {
+                        loadingIndicator
+                    } else if isEmptyTranscript {
+                        emptyPromptView
+                    }
+
+                    ForEach(transcriptRows) { row in
+                        Group {
+                            // swiftlint:disable switch_case_alignment
+                            switch row {
+                                case let .item(item):
+                                    transcriptEntry(item, quiz: placement.anchoredByItemId[item.id],
+                                                    proposal: lessons.anchoredByItemId[item.id])
+                                case let .tools(_, items):
+                                    toolGroup(items)
+                            }
+                            // swiftlint:enable switch_case_alignment
+                        }
+                        .id(row.id)
+                    }
+
+                    ForEach(placement.fallbackQuizzes) { quiz in
+                        quizCard(quiz)
+                    }
+
+                    ForEach(placement.liveQuizzes) { quiz in
+                        quizCard(quiz)
+                    }
+
+                    if let pending = viewModel.pendingChatMessage {
+                        userTranscriptRow(text: pending.text, sources: pending.sources)
+                    }
+
+                    if viewModel.isStreaming {
+                        streamingBubble
+                            .id("streaming-anchor")
+                    }
+                }
+                .padding(.horizontal, DesignTokens.sidePadding)
+                .padding(.vertical, DesignTokens.spacing12)
+            }
+            .scrollPosition($scrollPosition)
+            .contentShape(.rect)
+            .scrollDismissesKeyboard(.interactively)
+            .simultaneousGesture(TapGesture().onEnded {
+                if isComposerFocused {
+                    onDismissKeyboard?()
+                }
+            })
+            .onChange(of: isComposerFocused) { _, focused in
+                if focused {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { oldHeight, newHeight in
+                if isComposerFocused, newHeight < oldHeight {
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+            }
+            .onChange(of: viewModel.loadedTranscriptSessionId, initial: true) { _, sessionId in
+                guard let sessionId, sessionId != lastOpenedSessionId else { return }
+                lastOpenedSessionId = sessionId
+                scrollPosition.scrollTo(edge: .bottom)
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let maxOffsetY = max(0, geometry.contentSize.height - geometry.containerSize.height)
+                let currentOffsetY = geometry.contentOffset.y + geometry.contentInsets.top
+                return (maxOffsetY - currentOffsetY) <= 44
+            } action: { _, nearBottom in
+                isPinnedToBottom = nearBottom
+            }
+            .onChange(of: viewModel.isStreaming) { wasStreaming, nowStreaming in
+                if !wasStreaming && nowStreaming {
+                    isPinnedToBottom = true
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+            }
+            .onChange(of: viewModel.pendingChatMessage != nil) { _, hasPending in
+                if hasPending {
+                    isPinnedToBottom = true
+                    scrollPosition.scrollTo(edge: .bottom)
+                }
+            }
+            .onChange(of: viewModel.streamingText) { _, _ in
+                handleStreamingUpdate()
+            }
+            .onChange(of: viewModel.streamingThinking) { _, _ in
+                handleStreamingUpdate()
+            }
+            .onChange(of: viewModel.pendingLiveQuizzes.count) { _, _ in
+                handleStreamingUpdate()
+            }
+        }
+    }
+
+    private var transcriptRows: [StudyTranscriptRow] {
+        StudyTranscriptRow.build(items: viewModel.transcriptItems, groupTools: viewModel.sessionKind == .chat)
+    }
+
+    private func handleStreamingUpdate() {
+        guard viewModel.isStreaming, isPinnedToBottom else { return }
+        scrollPosition.scrollTo(edge: .bottom)
+    }
+
+    private var loadingIndicator: some View {
+        HStack {
+            Spacer()
+            ProgressView()
+            Spacer()
+        }
+        .padding(.vertical, 24)
+    }
+
+    private func loadOlderButton(proxy: ScrollViewProxy) -> some View {
+        HStack {
+            Spacer()
+            Button {
+                let anchorId = transcriptRows.first?.id
+                Task {
+                    await viewModel.loadOlderTranscriptPage()
+                    if let anchorId, let row = transcriptRows.first(where: { $0.containsItem(id: anchorId) }) {
+                        proxy.scrollTo(row.id, anchor: .top)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if viewModel.isLoadingOlderTranscript {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(
+                        String(localized: "ai.transcript.loadOlder", defaultValue: "Load older messages",
+                               bundle: L10n.bundle, locale: L10n.locale)
+                    )
+                    .font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(viewModel.isLoadingOlderTranscript)
+            Spacer()
+        }
+    }
+
+    private func quizCard(_ quiz: StudyQuizPresentation) -> some View {
+        QuizCardView(
+            quiz: quiz,
+            selectedOptionProvider: { qId in
+                viewModel.selectedOption(quizId: quiz.id, questionId: qId)
+            },
+            onSelectOption: { qId, idx in
+                viewModel.selectQuizOption(quizId: quiz.id, questionId: qId, optionIndex: idx)
+            },
+            onReset: { viewModel.resetQuiz(quiz) }
+        )
+    }
+}
+
+private extension AIStudyTranscriptListView {
+    var emptyPromptView: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.spacing12) {
+            Image(systemName: "book.pages")
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(width: 40, height: 40)
+                .background(DesignTokens.accent.opacity(0.12), in: .rect(cornerRadius: DesignTokens.radiusMedium))
+                .accessibilityHidden(true)
+            Text(viewModel.emptyPrompt.title)
+                .font(.system(.title3, design: .serif).weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text(viewModel.emptyPrompt.subtitle)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(DesignTokens.spacing16)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(DesignTokens.surface, in: .rect(cornerRadius: DesignTokens.radiusLarge))
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.radiusLarge)
+                .strokeBorder(DesignTokens.border)
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    func transcriptEntry(_ item: StudyTranscriptItem, quiz: StudyQuizPresentation?,
+                         proposal: StudyLessonProposal?) -> some View
+    { // swiftlint:disable:this opening_brace
+        if let answerId = item.learnAnswerId,
+           let question = viewModel.selectedSession?.learning?.questions
+           .first(where: { $0.id == answerId })
+        { // swiftlint:disable:this opening_brace
+            LearningAnswerCard(question: question)
+        } else {
+            transcriptRow(item)
+        }
+        if viewModel.sessionKind == .learn, item.kind == .assistant,
+           !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           item.errorMessage == nil, viewModel.selectedSession?.followUpUnavailable != true, let onFollowUp
+        { // swiftlint:disable:this opening_brace
+            learnRowActions(for: item, onFollowUp: onFollowUp)
+        }
+        if let quiz {
+            quizCard(quiz)
+        }
+        if let proposal {
+            GuidedLessonProposalCard(
+                proposal: proposal,
+                isSaved: viewModel.savedProposalKeys.contains(proposal.id),
+                canSave: viewModel.canSaveLessonProposal(proposal),
+                errorMessage: viewModel.proposalSaveErrors[proposal.id],
+                onSave: { viewModel.saveLessonProposal(proposal) }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func learnRowActions(for item: StudyTranscriptItem, onFollowUp: @escaping (Int) -> Void) -> some View {
+        Button {
+            onFollowUp(item.id)
+        } label: {
+            Label(
+                String(localized: "learn.followUp", defaultValue: "Ask follow-up",
+                       bundle: L10n.bundle, locale: L10n.locale),
+                systemImage: "bubble.left.and.text.bubble.right"
+            )
+            .font(.subheadline)
+        }
+        .buttonStyle(.borderless)
+        .disabled(viewModel.isStreaming || viewModel.isCreatingSession)
+        if let onPractice {
+            Button {
+                onPractice(item.id)
+            } label: {
+                Label(
+                    String(localized: "practice.reviewNow", defaultValue: "Practice Now",
+                           bundle: L10n.bundle, locale: L10n.locale),
+                    systemImage: "arrow.clockwise"
+                )
+                .font(.subheadline)
+            }
+            .buttonStyle(.borderless)
+            .disabled(viewModel.isBusyForTurn)
+        }
+        if let onSaveKnowledge {
+            Button {
+                onSaveKnowledge(item)
+            } label: {
+                Label(String(localized: "knowledge.save", defaultValue: "Save Knowledge",
+                             bundle: L10n.bundle, locale: L10n.locale), systemImage: "bookmark")
+                    .font(.subheadline)
+            }
+            .buttonStyle(.borderless)
+            .disabled(viewModel.isBusyForTurn || viewModel.isSelectedSessionReadOnly)
+        }
+    }
+
+    @ViewBuilder
+    func transcriptRow(_ item: StudyTranscriptItem) -> some View {
+        // swiftlint:disable switch_case_alignment
+        switch item.kind {
+            case .user:
+                userTranscriptRow(text: item.text, sources: item.sources)
+            case .assistant:
+                assistantTranscriptRow(item)
+            case .tool:
+                toolTranscriptRow(item)
+            case .compaction:
+                Text(item.text)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .italic()
+        }
+        // swiftlint:enable switch_case_alignment
+    }
+
+    func userTranscriptRow(text: String, sources: [StudySourceReference]) -> some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack {
+                Spacer(minLength: 28)
+                Text(text)
+                    .font(.subheadline)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(DesignTokens.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+            }
+            if !sources.isEmpty {
+                sourceChipsStrip(for: sources, alignment: .trailing)
+            }
+        }
+    }
+
+    func assistantTranscriptRow(_ item: StudyTranscriptItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !item.thinking.isEmpty {
+                DisclosureGroup(
+                    String(localized: "ai.thinking.label", defaultValue: "Thinking",
+                           bundle: L10n.bundle, locale: L10n.locale)
+                ) {
+                    Text(item.thinking)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .font(.caption.weight(.medium))
+            }
+            if !item.text.isEmpty {
+                StudyMarkdownBlockView(source: item.text)
+                    .textSelection(.enabled)
+            }
+            if let err = item.errorMessage, !err.isEmpty {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var streamingBubble: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !viewModel.streamingThinking.isEmpty {
+                Text(viewModel.streamingThinking)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
+            if !viewModel.streamingText.isEmpty {
+                markdownText(viewModel.streamingText)
+                    .font(.subheadline)
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(String(localized: "ai.streaming.thinking", defaultValue: "AI is responding...",
+                                bundle: L10n.bundle, locale: L10n.locale))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    func markdownText(_ source: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: source,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            return Text(attributed)
+        }
+        return Text(source)
+    }
+}
+
+extension AIStudyTranscriptListView {
+    @ViewBuilder
+    func sourceChipsStrip(for sources: [StudySourceReference], alignment: HorizontalAlignment) -> some View {
+        let showBookPrefix = viewModel.isStandaloneMode
+            || (viewModel.selectedSession?.attachments.count ?? 0) > 1
+            || sources.contains { $0.bookKey != viewModel.bookKey }
+        VStack(alignment: alignment, spacing: 4) {
+            Text(String(localized: "ai.sources.drewOn", defaultValue: "Drew on",
+                        bundle: L10n.bundle, locale: L10n.locale))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(sources) { source in
+                        sourceChipButton(source: source, showBookPrefix: showBookPrefix)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("aiSourceChipsStrip")
+    }
+
+    @ViewBuilder
+    func sourceChipButton(source: StudySourceReference, showBookPrefix: Bool) -> some View {
+        let jump = viewModel.resolveSourceJump(for: source)
+        let label = sourceChipLabel(source: source, showBookPrefix: showBookPrefix)
+        if let jump, let onOpenSource {
+            Button {
+                onOpenSource(jump)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: source.resolvedFormat == .pdf ? "doc.text" : "book.pages")
+                        .font(.caption2)
+                    Text(label)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(DesignTokens.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(DesignTokens.accent.opacity(0.1), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("aiSourceChip.\(source.unitIndex)")
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: "lock")
+                    .font(.caption2)
+                Text(label)
+                    .font(.caption2)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.secondary.opacity(0.1), in: Capsule())
+            .accessibilityIdentifier("aiSourceChipDisabled.\(source.unitIndex)")
+        }
+    }
+
+    func sourceChipLabel(source: StudySourceReference, showBookPrefix: Bool) -> String {
+        let unitLabel = source.resolvedFormat == .pdf
+            ? String(localized: "ai.sources.page", defaultValue: "Page \(source.unitIndex + 1)",
+                     bundle: L10n.bundle, locale: L10n.locale)
+            : String(localized: "ai.sources.chapter", defaultValue: "Chapter \(source.unitIndex + 1)",
+                     bundle: L10n.bundle, locale: L10n.locale)
+        let trimmedUnitTitle = source.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let unitPart = trimmedUnitTitle.isEmpty || trimmedUnitTitle == unitLabel
+            ? unitLabel
+            : "\(unitLabel) · \(trimmedUnitTitle)"
+        if showBookPrefix,
+           let rawBook = source.bookTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawBook.isEmpty
+        { // swiftlint:disable:this opening_brace
+            let shortBook = rawBook.count > 24 ? "\(rawBook.prefix(24))…" : rawBook
+            return "\(shortBook) · \(unitPart)"
+        }
+        return unitPart
+    }
+}

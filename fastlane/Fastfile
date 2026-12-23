@@ -1,0 +1,260 @@
+ENV['FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT'] = '180'
+ENV['FASTLANE_XCODE_LIST_TIMEOUT'] = '180'
+
+require 'json'
+require 'open3'
+require 'shellwords'
+require 'xcodeproj'
+require 'zip'
+
+DIAWI_UPLOAD_ENDPOINT = 'https://upload.diawi.com/'
+DIAWI_STATUS_ENDPOINT = 'https://upload.diawi.com/status'
+# No secrets in repo (SECURITY.md): Diawi token comes from the environment only.
+# Export locally before uploading: export DIAWI_TOKEN=...
+
+PROJECT_ROOT = File.expand_path('..', __dir__)
+BUILD_ROOT = File.join(PROJECT_ROOT, 'build', 'ios')
+DEFAULT_IPA_NAME = 'app-release.ipa'
+
+APP = {
+  name: 'LearnBook',
+  project: File.join(PROJECT_ROOT, 'apps', 'LearnBook.xcodeproj'),
+  scheme: 'LearnBook',
+  target: 'LearnBook',
+  bundle_id: 'com.tungxuan.learnbook',
+  team_id: 'B52J6U3Y4P',
+  engine_bundle: File.join(PROJECT_ROOT, 'engines', 'pi-mobile', 'dist')
+}.freeze
+
+def diawi_token
+  ENV['DIAWI_TOKEN'].to_s.strip
+end
+
+def app_build_dir
+  File.join(BUILD_ROOT, APP[:name])
+end
+
+# Match Gym's case-sensitive output-name normalization for standalone upload.
+def ipa_file_name(options)
+  name = options[:output_name] || DEFAULT_IPA_NAME
+  "#{name.gsub('.ipa', '').tr(File::SEPARATOR, '_')}.ipa"
+end
+
+# Resolve relative `path:` values against the repo root, not Fastlane's cwd (`fastlane/`).
+def resolve_ipa_path(options)
+  raw_path = options[:path] || File.join(app_build_dir, ipa_file_name(options))
+  File.expand_path(raw_path, PROJECT_ROOT)
+end
+
+def ipa_bundle_id(file_path)
+  # The system tar lists duplicate ZIP members; RubyZip collapses them by name.
+  listing, list_status = Open3.capture2('/usr/bin/tar', '-tf', file_path, binmode: true)
+  UI.user_error!("Unable to inspect IPA #{file_path}: tar failed") unless list_status.success?
+
+  matches = listing.lines(chomp: true).grep(%r{\APayload/[^/]+\.app/Info\.plist\z})
+  unless matches.one?
+    UI.user_error!("Expected exactly one Payload/<App>.app/Info.plist in IPA #{file_path}, found #{matches.length}")
+  end
+
+  info_plist_path = matches.first
+  begin
+    plist_data = Zip::File.open(file_path) do |zip|
+      entry = zip.find_entry(info_plist_path)
+      UI.user_error!("Unable to find #{info_plist_path} in IPA: #{file_path}") unless entry&.file?
+      entry.get_input_stream { |stream| stream.read }
+    end
+  rescue Zip::Error, SystemCallError, IOError => e
+    UI.user_error!("Unable to inspect IPA #{file_path}: #{e.message}")
+  end
+
+  bundle_id, plist_status = Open3.capture2(
+    'plutil', '-extract', 'CFBundleIdentifier', 'raw', '-o', '-', '-',
+    stdin_data: plist_data, binmode: true
+  )
+  unless plist_status.success? && !bundle_id.strip.empty?
+    UI.user_error!("Unable to read CFBundleIdentifier from #{info_plist_path} in IPA: #{file_path}")
+  end
+
+  bundle_id.strip
+end
+
+def verify_ipa_app!(file_path)
+  UI.user_error!("File does not exist: #{file_path}") unless File.file?(file_path)
+
+  actual_bundle_id = ipa_bundle_id(file_path)
+  return if actual_bundle_id == APP[:bundle_id]
+
+  UI.user_error!(
+    "IPA bundle ID mismatch for '#{APP[:name]}': expected #{APP[:bundle_id]}, " \
+    "found #{actual_bundle_id} in #{file_path}"
+  )
+end
+
+def automatic_signing_configured?
+  project = Xcodeproj::Project.open(APP[:project])
+  target = project.targets.find { |t| t.name == APP[:target] }
+  return false if target.nil?
+
+  target.build_configurations.all? do |config|
+    config.build_settings['CODE_SIGN_STYLE'] == 'Automatic' &&
+      config.build_settings['DEVELOPMENT_TEAM'] == APP[:team_id]
+  end
+end
+
+def verify_engine_bundle!
+  required = %w[engine.js index.html quickjs.wasm]
+  missing = required.reject { |file| File.exist?(File.join(APP[:engine_bundle], file)) }
+  return if missing.empty?
+
+  UI.user_error!(
+    "Missing prebuilt pi-mobile engine bundle in #{APP[:engine_bundle]} " \
+    "(#{missing.join(', ')}). Run: cd engines/pi-mobile && npm ci && npm run build"
+  )
+end
+
+def parse_diawi_response!(raw, context)
+  JSON.parse(raw)
+rescue JSON::ParserError
+  UI.user_error!("Diawi #{context} failed: non-JSON response: #{raw}")
+end
+
+# Poll interval = 2s, max retries = 120 (~4 minutes)
+def poll_diawi_status(token:, job:, interval_seconds: 2, max_retries: 120)
+  retries = 0
+
+  loop do
+    status_raw = sh(
+      "curl -sS --get #{DIAWI_STATUS_ENDPOINT.shellescape} " \
+      "--data-urlencode token=#{token.shellescape} " \
+      "--data-urlencode job=#{job.shellescape}",
+      log: false
+    )
+
+    status_json = parse_diawi_response!(status_raw, 'status check')
+    status_code = status_json['status'].to_i
+
+    if status_code == 2000
+      UI.success("Diawi link: #{status_json['link']}")
+      UI.message("Diawi QR: #{status_json['qrcode']}") if status_json['qrcode']
+      UI.message("Diawi extra links: #{status_json['links'].join(', ')}") if status_json['links'].is_a?(Array)
+      return status_json
+    end
+
+    if status_code == 4000
+      UI.user_error!("Diawi processing failed: #{status_json['message']}")
+    end
+
+    if status_code >= 4000
+      UI.user_error!("Diawi processing failed (status #{status_code}): #{status_json['message'] || status_json}")
+    end
+
+    retries += 1
+    if retries >= max_retries
+      UI.user_error!(
+        "Diawi status timeout after #{max_retries} retries. Last response: #{status_json}"
+      )
+    end
+
+    UI.message("Diawi job #{job} pending (status #{status_code}): #{status_json['message'] || status_json} — retry #{retries}/#{max_retries}")
+    sleep(interval_seconds)
+  end
+end
+
+# curl's -F parser treats commas/semicolons inside a filename as separators
+# unless the filename is double-quoted; quotes/backslashes inside must be escaped.
+def curl_form_file(file_path)
+  escaped_path = file_path.gsub(/[\\"]/) { |char| "\\#{char}" }
+  "file=@\"#{escaped_path}\""
+end
+
+def upload_to_diawi!(file_path:)
+  token = diawi_token
+  UI.user_error!('DIAWI_TOKEN is required (export DIAWI_TOKEN=...)') if token.empty?
+  UI.user_error!("File does not exist: #{file_path}") unless File.file?(file_path)
+
+  command = [
+    'curl',
+    '-sS',
+    DIAWI_UPLOAD_ENDPOINT,
+    '-F',
+    "token=#{token}",
+    '-F',
+    curl_form_file(file_path)
+  ]
+
+  upload_raw = sh(command.shelljoin, log: false)
+  upload_json = parse_diawi_response!(upload_raw, 'upload')
+  job = upload_json['job']
+
+  UI.user_error!("Diawi upload failed: #{upload_raw}") if job.to_s.strip.empty?
+  UI.message("Diawi job id: #{job}")
+
+  poll_diawi_status(token: token, job: job)
+end
+
+platform :ios do
+  before_all do
+    UI.user_error!("Xcode project not found: #{APP[:project]}") unless File.exist?(APP[:project])
+    UI.message("iOS project: #{APP[:project]} | scheme: #{APP[:scheme]}")
+  end
+
+  desc 'Prepare iOS signing with automatic signing'
+  lane :prepare do
+    if automatic_signing_configured?
+      UI.message("Automatic signing already configured for #{APP[:name]} (#{APP[:target]}, team #{APP[:team_id]})")
+    else
+      UI.message("Configuring automatic signing for #{APP[:name]} (#{APP[:target]}, team #{APP[:team_id]})")
+      update_code_signing_settings(
+        path: APP[:project],
+        use_automatic_signing: true,
+        team_id: APP[:team_id],
+        targets: APP[:target]
+      )
+    end
+  end
+
+  desc 'Build the LearnBook iOS IPA (development export by default)'
+  lane :build do |options|
+    verify_engine_bundle!
+
+    build_dir = app_build_dir
+    output_name = options[:output_name] || DEFAULT_IPA_NAME
+
+    gym(
+      scheme: APP[:scheme],
+      project: APP[:project],
+      configuration: 'Release',
+      buildlog_path: File.join(build_dir, 'logs'),
+      output_directory: build_dir,
+      archive_path: File.join(build_dir, 'archive', "#{APP[:scheme]}.xcarchive"),
+      output_name: output_name,
+      xcargs: '-allowProvisioningUpdates',
+      export_method: options[:export_method] || 'development',
+      clean: false
+    )
+  end
+
+  desc 'Upload iOS artifact to Diawi (validates IPA bundle ID)'
+  lane :upload do |options|
+    file_path = resolve_ipa_path(options)
+    verify_ipa_app!(file_path)
+    upload_to_diawi!(file_path: file_path)
+  end
+
+  desc 'Prepare + build + upload iOS IPA to Diawi (path: uploads existing IPA; validates bundle ID)'
+  lane :distribute do |options|
+    if options[:path]
+      file_path = File.expand_path(options[:path], PROJECT_ROOT)
+      UI.message("Using existing IPA, skipping build: #{file_path}")
+    else
+      output_name = options[:output_name] || DEFAULT_IPA_NAME
+      export_method = options[:export_method] || 'development'
+      verify_engine_bundle!
+      prepare
+      file_path = build(output_name: output_name, export_method: export_method)
+      UI.user_error!('Gym did not return an IPA path') unless file_path.is_a?(String) && !file_path.empty?
+    end
+
+    upload(path: file_path)
+  end
+end

@@ -1,0 +1,76 @@
+# AI Study Agent — LearnBook (`learnbook`)
+
+> User-facing behavior for the embedded `pi-mobile` study assistant. Technical bridge & tools → [pi-mobile-engine.md](../contracts/pi-mobile-engine.md). Architecture decision → [pi-mobile-engine ADR](../decisions/pi-mobile-engine.md).
+
+[Chat Agent and LearnHarness](learnharness.md) specifies the two experiences. The shared provider, citation and book-access rules are documented here.
+
+## 1. Core Flows
+
+### Ask & Analyze (Chapter, Selection, or Whole Book)
+
+1. User opens the AI panel alongside the reader (shared split inspector on regular iPad/Mac; sheet on narrow iPad/iPhone) or selects a passage and taps `"Hỏi AI"`.
+2. Before the first outbound request, LearnBook clearly discloses that book excerpts, questions, and session context will be sent to the user's chosen provider (see [SECURITY.md](../../../SECURITY.md)).
+3. User sends a question in Chat Agent.
+4. `pi-mobile` streams the response in real time, calling native read-only book tools (`book_outline`, `book_read`, `book_search`) and sandboxed `codemode` across 1–5 attached books on demand instead of pasting whole books into context.
+5. Verified tool outputs (`book_read`, `book_search`, including nested `codemode` calls) and vetted `"Hỏi AI"` user passages persist trusted `learnbookSources` metadata, rendered natively as `"Đã dựa trên"` chips next to their originating rows. Tapping a live exact-revision chip peeks that chapter/page without changing committed reading progress or `activeSession`; stale or deleted revisions render disabled.
+
+### Adaptive Learning and Legacy Practice
+
+New learning takes place in the separate Learn tab using a one-question-at-a-time tutor. Chat does not offer quiz, chapter analysis or guided-study presets. Older quiz and lesson-proposal cards remain readable in their original transcripts. Previously saved offline lessons remain available from the reader's Study Loop sheet; new Learn plans belong to their Learn conversation. Adaptive Practice is a separate resumable run under Learn, not a replacement for offline Study Loop.
+
+Cross-session context in [Learn and Practice](learnharness.md#local-knowledge) is opt-in. Review the content and destination in addition to the existing per-destination AI consent. If previously admitted context can no longer be reused, start a fresh run without it; the old transcript remains readable.
+
+### Session Management (Independent Conversations)
+
+- Conversations are first-class entities persisted in `pi-durable` SQLite (`pi_sessions.sqlite`) with additive book attachments (`0–5` books per conversation; never-reused aliases `b1`, `b2`, ...).
+- Users can create standalone 0-book conversations or book-attached conversations from the **`Hội thoại`** tab, open conversations attached to the current book inside the Reader AI inspector, and add/remove up to 5 books per conversation (`"Thêm sách"` / `"Đính kèm thêm sách..."`).
+- Deleting a book preserves all conversations intact with a `"Sách không còn trên máy"` badge; the user can detach the missing book (`"Gỡ đính kèm"`) to continue chatting or explicitly delete the conversation.
+- Overwriting a book (`importId` changed) marks any conversation with a stale attachment read-only (`"Phiên bản cũ"`) until the user upgrades that attachment (`"Cập nhật bản mới"` with a fresh never-reused alias), detaches it, or starts a `"Phiên mới"`. Detaching or updating clearly discloses that prior excerpts/answers already in history remain in conversation context.
+- Quizzes are owned strictly by `sessionId` and render inline under their presenting `study_present_quiz` tool entry. Long conversations paginate committed history (`"Tải tin nhắn cũ hơn"`) and rely on upstream `pi-durable` auto-compaction.
+
+## 2. Spoiler Guard (Strict Native Enforcement)
+
+- **Default: ON** for every new session.
+- **Bound definition:** `maxAllowedUnit` equals the book's **committed** `ReadingPosition.unitIndex`. Un-committed peek jumps from Book Search MUST NOT increase `maxAllowedUnit`.
+- **Covered inputs (enforced in Swift, never by prompt alone):**
+  - `book_outline`: omits outline items whose `unitIndex > maxAllowedUnit`.
+  - `book_read`: rejects `unitIndex > maxAllowedUnit` with a structured `spoiler_blocked` error naming `maxAllowedUnit`.
+  - `book_search`: filters out matches with `unitIndex > maxAllowedUnit`.
+  - Passage selection (`"Hỏi AI"`): blocked or prompts to unlock Spoiler Guard if the selected passage comes from a peeked unit past `maxAllowedUnit`.
+- **Turn binding & per-book guard:** Each attached book carries its own `spoilerGuardEnabled` setting (persisted via CAS `setSpoilerGuard`) and committed `maxAllowedUnit`, bound together at send time as `(alias, bookKey, importId, maxAllowedUnit, spoilerGuardEnabled)`. Turning Spoiler Guard back ON prevents future tool access past `maxAllowedUnit` for that book but cannot retract answers or context already sent in earlier turns.
+
+## 3. Internal Prompts
+
+Chat uses a free-form explanation and discussion prompt. Learn uses an internal adaptive teaching prompt; neither prompt is selectable or editable in Settings. Book-access rules are enforced separately by the native tools, regardless of prompt text.
+
+## 4. Models & Providers (OpenAI-Compatible BYOK + Self-Hosted)
+
+- Powered by `@earendil-works/pi-ai` (`openai-completions`): supports unified **OpenAI-compatible** providers with two templates (**OpenAI** and **Custom**), user-editable provider names (enabling multiple accounts/keys), Keychain-backed API keys, optional `Use exact request URL` mode, native `Fetch Models` (`GET /models`), native `Test Connection`, manual model entry, and **Thinking / Effort** (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`).
+- **No pre-populated default models:** providers start with an empty model list (`models: []`); models are loaded from `GET /models` (or entered manually when using exact request URLs). When no providers are configured, both model and Thinking / Effort pickers are hidden in Settings.
+- **Launch bar (Accepted):** Verify at least **one cloud OpenAI-compatible provider** (e.g., OpenAI or OpenRouter) plus **one keyless/custom local OpenAI-compatible server** end-to-end on iPhone and Mac, with adaptive learning and open-ended Q&A in Chat.
+- Users can switch active provider, active model, and Thinking / Effort level between turns. No network request ever fires automatically without an explicit user Send, Retry, Fetch Models, or Test Connection action.
+
+## 5. Error Handling, Cancellation & Recovery
+
+| Case | Result |
+|---|---|
+| Missing provider or model, or missing key for a provider that requires one | Show setup prompt linking to AI Settings; block send |
+| Network offline, ATS/LAN denied, or timeout | Surface native error cause from `NetProxy`; keep draft and allow explicit Retry |
+| User taps Stop mid-stream | Abort active turn and cancel in-flight `NetProxy` request; ignore any stale events |
+| App killed or WebKit content process terminated mid-turn | `PiEngine` recreates hidden WebView, reopens committed transcript from SQLite **read-only**, marks unfinished turn `interrupted`, and requires explicit user Retry (NEVER auto-resume paid requests) |
+| Book overwritten (`importId` changed) | Invalidate active turn; keep prior sessions viewable read-only |
+| Scanned image-only PDF (no text layer) | Tools return explicit empty-text signal; agent informs user that OCR is unsupported in v1 |
+
+## 6. Acceptance
+
+- [x] First-send disclosure clearly explains that book excerpts, questions, and session context are sent to the configured provider (bound per destination URL in `LEARNBOOK_AI_CONSENTED_DESTINATIONS_V2`, verified in `AIStudyViewModelTests`).
+- [ ] Streaming chat works with at least one cloud provider (API key in Keychain) and one custom OpenAI-compatible self-hosted endpoint on signed iPhone and Mac *(automated loopback WebView E2E verified on iOS Simulator; live cloud + LAN Ollama/vLLM real-device smoke check remains a manual release gate)*.
+- [x] Agent uses `book_outline`, `book_read`, and `book_search` within the committed Spoiler Guard bound across all book-derived inputs (including outline titles and passage selections, verified in `PiEngineCoreServicesTests` and `AIStudyViewModelTests`).
+- [x] Crash snapshots and simulated WebContent termination verify committed history, interrupted turns, and no automatic replay on fresh Send or explicit Retry. A real OS WebContent kill remains a signed-device release check.
+
+## Links
+
+- Engine contract: [pi-mobile-engine.md](../contracts/pi-mobile-engine.md)
+- Engine ADR: [pi-mobile-engine ADR](../decisions/pi-mobile-engine.md)
+- Local data: [local-data.md](../contracts/local-data.md)
+- UI layout: [navigation-and-screens.md](../design/navigation-and-screens.md)

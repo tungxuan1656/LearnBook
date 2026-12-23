@@ -1,0 +1,496 @@
+import Foundation
+
+extension AIStudyViewModel {
+    func requestAskAI(passage: PassageSelection) {
+        guard !isStreaming, !isStandaloneMode || sessionKind == .learn else { return }
+        errorMessage = nil
+        if !isStandaloneMode, passage.bookKey != bookKey || passage.importId != currentImportId {
+            return
+        }
+        let trimmed = passage.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let trimmedNote = passage.noteText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = PassageSelection(
+            bookKey: passage.bookKey,
+            importId: passage.importId,
+            unitIndex: passage.unitIndex,
+            text: trimmed,
+            noteText: (trimmedNote?.isEmpty == false) ? trimmedNote : nil
+        )
+
+        let contexts = makeTurnContexts()
+        guard let context = contexts.first(where: { $0.bookKey == cleaned.bookKey && $0.importId == cleaned.importId })
+        else {
+            errorMessage = BookToolError.revisionMismatch.localizedDescription
+            return
+        }
+        let result = bookToolService.validatePassageSelection(
+            context: context,
+            unitIndex: cleaned.unitIndex,
+            selectedText: cleaned.text
+        )
+        // swiftlint:disable switch_case_alignment
+        switch result {
+            case .allowed:
+                attachedPassage = cleaned
+                pendingSpoilerPassage = nil
+            case .spoilerBlocked:
+                pendingSpoilerPassage = cleaned
+            case .witnessMismatch:
+                errorMessage = String(
+                    localized: "ai.error.passageMismatch",
+                    defaultValue: "The excerpt does not match the current chapter or page content.",
+                    bundle: L10n.bundle, locale: L10n.locale
+                )
+            case .revisionMismatch:
+                errorMessage = BookToolError.revisionMismatch.localizedDescription
+        }
+        // swiftlint:enable switch_case_alignment
+    }
+
+    func confirmUnlockSpoilerForPassage(_ capturedPassage: PassageSelection? = nil) async {
+        guard !isStreaming, !isUpdatingAttachment,
+              let passage = capturedPassage ?? pendingSpoilerPassage else { return }
+        pendingSpoilerPassage = nil
+        if let session = selectedSession {
+            guard let att = session.attachments.first(where: {
+                $0.bookKey == passage.bookKey && $0.importId == passage.importId
+            }) else {
+                errorMessage = BookToolError.revisionMismatch.localizedDescription
+                return
+            }
+            if att.spoilerGuardEnabled {
+                let updated = await toggleSpoilerGuard(for: att, enabled: false)
+                guard updated else { return }
+            }
+        } else {
+            spoilerGuardEnabled = false
+        }
+        let contexts = makeTurnContexts()
+        guard let context = contexts.first(where: {
+            $0.bookKey == passage.bookKey && $0.importId == passage.importId
+        }) else {
+            errorMessage = BookToolError.revisionMismatch.localizedDescription
+            return
+        }
+        let result = bookToolService.validatePassageSelection(
+            context: context,
+            unitIndex: passage.unitIndex,
+            selectedText: passage.text
+        )
+        // swiftlint:disable switch_case_alignment
+        switch result {
+            case .allowed:
+                attachedPassage = passage
+                if sessionKind == .learn, draftText.isEmpty {
+                    draftText = String(
+                        localized: "learn.reader.selectionGoal", defaultValue: "Help me study this excerpt.",
+                        bundle: L10n.bundle, locale: L10n.locale
+                    )
+                }
+            case .spoilerBlocked:
+                pendingSpoilerPassage = passage
+            case .witnessMismatch:
+                errorMessage = String(
+                    localized: "ai.error.passageMismatch",
+                    defaultValue: "The excerpt does not match the current chapter or page content.",
+                    bundle: L10n.bundle, locale: L10n.locale
+                )
+            case .revisionMismatch:
+                errorMessage = BookToolError.revisionMismatch.localizedDescription
+        }
+        // swiftlint:enable switch_case_alignment
+    }
+
+    func cancelUnlockSpoilerForPassage() {
+        pendingSpoilerPassage = nil
+    }
+
+    func removeAttachedPassage() {
+        guard !isStreaming else { return }
+        attachedPassage = nil
+    }
+
+    func sendDraft(knowledge: KnowledgeIntake? = nil) async {
+        await submitAction(knowledge.map(PendingAISendAction.draftWithKnowledge) ?? .draft)
+    }
+
+    func submitLearnAnswer(_ answer: LearnAnswer) async {
+        guard visibleLearnQuestion?.id == answer.questionId else { return }
+        await submitAction(.learnAnswer(answer))
+    }
+
+    func submitLearnPlan(_ decision: LearnPlanDecision, revision: Int, instruction: String? = nil) async {
+        guard selectedSession?.learning?.teaching?.pendingPlan?.revision == revision else { return }
+        await submitAction(.learnPlan(decision, revision: revision, instruction: instruction))
+    }
+
+    func submitPractice(
+        _ action: PracticeAction, fence: PracticeFence, destination: String? = nil, knowledge: KnowledgeIntake? = nil
+    ) async {
+        guard sessionKind == .practice, let state = selectedSession?.practice, state.fence == fence,
+              state.seed == nil || destination != nil else { return }
+        await submitAction(.practice(action, fence, destination: destination, knowledge: knowledge))
+    }
+
+    func savePracticeDraft(_ draft: String, fence: PracticeFence) async {
+        guard sessionKind == .practice, !isBusyForTurn, isSelectedSessionTranscriptReady,
+              !isSelectedSessionReadOnly, let session = selectedSession, session.practice?.fence == fence
+        else { return }
+        isUpdatingAttachment = true
+        do {
+            try await coordinator.savePracticeDraft(sessionId: session.id, fence: fence, draft: draft)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        await loadTranscript(sessionId: session.id)
+        isUpdatingAttachment = false
+        await drainPendingSessionRefreshIfIdle()
+    }
+
+    func retryInterruptedTurn() async {
+        await submitAction(.continueInterrupted)
+    }
+
+    func dismissInterruptedBanner() {
+        isSessionInterrupted = false
+    }
+
+    func acceptOutboundConsentAndContinue() async {
+        guard let provider = outboundConsentProvider, let action = pendingConsentAction else {
+            cancelOutboundConsent()
+            return
+        }
+        guard pendingConsentAttachmentSignature == currentAttachmentSignature else {
+            cancelOutboundConsent()
+            return
+        }
+        settingsStore.recordConsent(forProvider: provider)
+        showOutboundConsentAlert = false
+        outboundConsentProvider = nil
+        pendingConsentAction = nil
+        pendingConsentAttachmentSignature = nil
+        await submitAction(action)
+    }
+
+    func cancelOutboundConsent() {
+        showOutboundConsentAlert = false
+        outboundConsentProvider = nil
+        pendingConsentAction = nil
+        pendingConsentAttachmentSignature = nil
+    }
+
+    func stopStreaming() async {
+        let stoppedGen = activeSendGeneration
+        cancelledSendGeneration = stoppedGen
+        await coordinator.stopTurn(ownerId: ownerId, sessionId: selectedSessionId)
+        if activeSendGeneration == stoppedGen {
+            streamingText = ""
+            streamingThinking = ""
+        }
+    }
+}
+
+private extension AIStudyViewModel {
+    func submitAction(_ action: PendingAISendAction) async {
+        guard !isBusyForTurn, isSelectedSessionTranscriptReady else { return }
+        refreshAttachmentStatus()
+        guard !isSelectedSessionReadOnly else {
+            errorMessage = readOnlyStatusMessage
+            return
+        }
+        guard let model = activeModelSelection, let provider = activeProvider, isProviderReady(provider) else {
+            showSettingsSheet = true
+            return
+        }
+
+        guard isReviewedDestinationCurrent(action, provider: provider) else { return }
+        if action.isDraft, !validateAttachedPassage(attachedPassage, contexts: makeTurnContexts()) {
+            return
+        }
+        if !settingsStore.hasConsented(toProvider: provider) {
+            outboundConsentProvider = provider
+            pendingConsentAction = action
+            pendingConsentAttachmentSignature = currentAttachmentSignature
+            showOutboundConsentAlert = true
+            return
+        }
+        await executeSend(action: action, model: model, provider: provider)
+    }
+
+    func executeSend(action: PendingAISendAction, model: ActiveModelSelection, provider: AIProviderConfig) async {
+        errorMessage = nil
+        let previousDraft = draftText
+        let previousPassage = attachedPassage
+        let trimmedDraft = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if action.isDraft, trimmedDraft.isEmpty, previousPassage == nil {
+            return
+        }
+
+        activeSendGeneration += 1
+        let attemptGen = activeSendGeneration
+        let admissionSignature = selectedSessionId == nil ? nil : currentAttachmentSignature
+        isStreaming = true
+        streamingText = ""
+        streamingThinking = ""
+        defer {
+            if activeSendGeneration == attemptGen {
+                isStreaming = false
+                pendingChatMessage = nil
+                streamingText = ""
+                streamingThinking = ""
+                if pendingSessionRefresh {
+                    Task { @MainActor [weak self] in
+                        await self?.drainPendingSessionRefreshIfIdle()
+                    }
+                }
+            }
+        }
+
+        let didSend = await performSendAttempt(
+            action: action,
+            attemptGen: attemptGen,
+            admissionSignature: admissionSignature,
+            trimmedDraft: trimmedDraft,
+            previousDraft: previousDraft,
+            previousPassage: previousPassage,
+            model: model,
+            provider: provider
+        )
+        guard didSend, activeSendGeneration == attemptGen else { return }
+
+        if sessionKind == .learn || sessionKind == .practice {
+            loadedTranscriptSessionId = nil
+        }
+        // Refresh sessions separately so a post-send refresh error never restores an already-sent draft.
+        do {
+            try await refreshSessions(selectFirstIfNeeded: false)
+        } catch {
+            if activeSendGeneration == attemptGen {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    func performSendAttempt(
+        action: PendingAISendAction,
+        attemptGen: Int,
+        admissionSignature: String?,
+        trimmedDraft: String,
+        previousDraft: String,
+        previousPassage: PassageSelection?,
+        model: ActiveModelSelection,
+        provider: AIProviderConfig
+    ) async -> Bool {
+        var invokedSend = false
+        var learnDraft: LearnDraftSubmission?
+        do {
+            guard let prepared = try await prepareSendPayload(
+                action: action,
+                attemptGen: attemptGen,
+                admissionSignature: admissionSignature,
+                previousPassage: previousPassage,
+                model: model,
+                provider: provider
+            ) else { return false }
+            let userSources = makeUserSources(action: action, passage: previousPassage, contexts: prepared.contexts)
+            let userText = action.isDraft ? composeUserPrompt(draft: trimmedDraft, passage: previousPassage) : nil
+            let requestId = UUID().uuidString
+            if action.isDraft, sessionKind == .learn {
+                learnDraft = LearnDraftSubmission(
+                    sessionId: prepared.sessionId, requestId: requestId, text: previousDraft, passage: previousPassage
+                )
+            } else if action.isDraft {
+                if let userText {
+                    pendingChatMessage = (userText, userSources)
+                }
+                draftText = ""
+                attachedPassage = nil
+            }
+            invokedSend = true
+            let result = try await coordinator.sendTurn(
+                ownerId: ownerId,
+                sessionId: prepared.sessionId,
+                contexts: prepared.contexts,
+                userSources: userSources,
+                text: userText,
+                continueInterrupted: action == .continueInterrupted,
+                presetId: .qaTutor,
+                presetPrompt: "",
+                model: model,
+                provider: prepared.provider,
+                providers: prepared.providers,
+                thinkingLevel: settingsStore.aiThinkingLevel,
+                mode: turnMode(for: action, requestId: requestId)
+            )
+            if let learnDraft, result.reason != "pre_admission_aborted" {
+                clearSubmittedLearnDraft(learnDraft)
+            }
+            handleCompletedSendResult(
+                result,
+                attemptGen: attemptGen,
+                action: action,
+                previousDraft: previousDraft,
+                previousPassage: previousPassage
+            )
+            return result.reason != "pre_admission_aborted"
+        } catch {
+            if activeSendGeneration == attemptGen {
+                unresolvedLearnDraftAdmission = learnDraft
+                restoreDraftIfEmpty(action: action, previousDraft: previousDraft, previousPassage: previousPassage)
+                errorMessage = error.localizedDescription
+            }
+            return invokedSend && (sessionKind == .learn || sessionKind == .practice)
+        }
+    }
+
+    private struct PreparedSendPayload {
+        let sessionId: Int
+        let contexts: [TurnBookContext]
+        let provider: AIProviderConfig
+        let providers: [AIProviderConfig]
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private func prepareSendPayload(
+        action: PendingAISendAction,
+        attemptGen: Int,
+        admissionSignature: String?,
+        previousPassage: PassageSelection?,
+        model: ActiveModelSelection,
+        provider: AIProviderConfig
+    ) async throws -> PreparedSendPayload? {
+        _ = try await coordinator.ensureStarted(providers: settingsStore.allProviders())
+        guard cancelledSendGeneration < attemptGen, activeSendGeneration == attemptGen else { return nil }
+        refreshAttachmentStatus()
+        guard isAdmissionSignatureValid(admissionSignature), !isSelectedSessionReadOnly else {
+            errorMessage = BookToolError.revisionMismatch.localizedDescription
+            return nil
+        }
+        let contexts = makeTurnContexts()
+        if action.isDraft, !validateAttachedPassage(previousPassage, contexts: contexts) {
+            return nil
+        }
+        let sessionId = try await resolveSessionIdForSend(context: contexts.first, model: model)
+        let finalContexts = makeTurnContexts()
+        if let session = selectedSession, finalContexts.count != session.attachments.count {
+            errorMessage = BookToolError.revisionMismatch.localizedDescription
+            return nil
+        }
+        if action.isDraft, !validateAttachedPassage(previousPassage, contexts: finalContexts) {
+            return nil
+        }
+        guard isAdmissionSignatureValid(admissionSignature), !isSelectedSessionReadOnly else {
+            errorMessage = BookToolError.revisionMismatch.localizedDescription
+            return nil
+        }
+        guard cancelledSendGeneration < attemptGen, activeSendGeneration == attemptGen else { return nil }
+        guard let snapshot = verifyConsentedProviderSnapshot(for: provider, action: action) else { return nil }
+        return PreparedSendPayload(
+            sessionId: sessionId,
+            contexts: finalContexts,
+            provider: snapshot.provider,
+            providers: snapshot.providers
+        )
+    }
+
+    private func isAdmissionSignatureValid(_ admissionSignature: String?) -> Bool {
+        guard let admissionSignature else { return true }
+        return admissionSignature == currentAttachmentSignature
+    }
+
+    func verifyConsentedProviderSnapshot(
+        for originalProvider: AIProviderConfig,
+        action: PendingAISendAction
+    ) -> (provider: AIProviderConfig, providers: [AIProviderConfig])? {
+        let providersSnapshot = settingsStore.allProviders()
+        guard let liveProvider = providersSnapshot.first(where: { $0.id == originalProvider.id }) else {
+            showSettingsSheet = true
+            return nil
+        }
+        guard isReviewedDestinationCurrent(action, provider: liveProvider) else { return nil }
+        let originalKey = settingsStore.destinationKey(for: originalProvider)
+        let liveKey = settingsStore.destinationKey(for: liveProvider)
+        if liveKey != originalKey || !settingsStore.hasConsented(toProvider: liveProvider) {
+            outboundConsentProvider = liveProvider
+            pendingConsentAction = action
+            pendingConsentAttachmentSignature = currentAttachmentSignature
+            showOutboundConsentAlert = true
+            return nil
+        }
+        return (liveProvider, providersSnapshot)
+    }
+
+    func handleCompletedSendResult(
+        _ result: PiTurnResult,
+        attemptGen: Int,
+        action: PendingAISendAction,
+        previousDraft: String,
+        previousPassage: PassageSelection?
+    ) {
+        guard activeSendGeneration == attemptGen else { return }
+        if result.reason == "pre_admission_aborted" {
+            restoreDraftIfEmpty(action: action, previousDraft: previousDraft, previousPassage: previousPassage)
+            return
+        }
+        if result.status != "done", result.reason != "aborted" {
+            restoreDraftIfEmpty(action: action, previousDraft: previousDraft, previousPassage: previousPassage)
+            errorMessage = (result.error?.isEmpty == false)
+                ? result.error
+                : String(
+                    localized: "ai.error.turnFailed",
+                    defaultValue: "The AI request did not complete. Please try again.",
+                    bundle: L10n.bundle,
+                    locale: L10n.locale
+                )
+            return
+        }
+        isSessionInterrupted = false
+    }
+
+    func restoreDraftIfEmpty(
+        action: PendingAISendAction,
+        previousDraft: String,
+        previousPassage: PassageSelection?
+    ) {
+        guard action.isDraft, sessionKind != .learn else { return }
+        if draftText.isEmpty {
+            draftText = previousDraft
+        }
+        if attachedPassage == nil,
+           let previousPassage,
+           !isBookDeleted,
+           !isBookRevisionStale,
+           makeTurnContexts()
+           .contains(where: { $0.bookKey == previousPassage.bookKey && $0.importId == previousPassage.importId
+           })
+        { // swiftlint:disable:this opening_brace
+            attachedPassage = previousPassage
+        }
+    }
+
+    func resolveSessionIdForSend(context: TurnBookContext?, model: ActiveModelSelection) async throws -> Int {
+        if let existingId = selectedSessionId {
+            return existingId
+        }
+        let created = try await coordinator.createSession(
+            context: context,
+            bookTitle: bookTitle,
+            title: String(
+                localized: "conversations.defaultTitle", defaultValue: "Conversation \(sessions.count + 1)",
+                bundle: L10n.bundle, locale: L10n.locale
+            ),
+            presetId: .qaTutor,
+            model: model
+        )
+        sessionListGeneration += 1
+        transcriptLoadGeneration += 1
+        isLoadingTranscript = false
+        sessions.insert(created, at: 0)
+        selectedSessionId = created.id
+        loadedTranscriptSessionId = created.id
+        refreshAttachmentStatus()
+        return created.id
+    }
+}

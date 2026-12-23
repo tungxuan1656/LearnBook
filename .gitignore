@@ -1,0 +1,53 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+
+# Xcode
+DerivedData/
+build/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+xcuserdata/
+*.xccheckout
+*.moved-aside
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# SwiftPM
+.swiftpm/
+Package.resolved
+!apps/LearnBook.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+# CodeGraph cache (generated)
+.codegraph/
+
+# Env / secrets
+*.env
+.env.*
+
+# Bundler (local gems installed by scripts/distribute.sh)
+.bundle/
+vendor/bundle/
+
+# Fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+
+# pi-mobile engine (built explicitly outside Xcode)
+engines/pi-mobile/dist/
+engines/pi-mobile/node_modules/

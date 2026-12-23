@@ -1,0 +1,26 @@
+import Foundation
+
+nonisolated enum DefaultsKeys {
+    static let font = "font"
+    static let fontSize = "fontSize"
+    static let lineHeight = "lineHeight"
+    static let readingTheme = "readingTheme"
+    static let appLanguage = "appLanguage"
+    static let epubPositions = "LEARNBOOK_POSITIONS_V1"
+    static let epubReadingSession = "LEARNBOOK_ACTIVE_SESSION"
+    static let epubTextAlignment = "epubTextAlignment"
+    static let aiActiveModel = "aiActiveModel"
+    static let aiProviders = "aiProvidersV2"
+    static let aiCustomProviders = "aiCustomProviders"
+    static let aiThinkingLevel = "aiThinkingLevel"
+    static let aiPromptQaTutor = "aiPromptQaTutor"
+    static let aiPromptChapterAnalysis = "aiPromptChapterAnalysis"
+    static let aiPromptMcqQuiz = "aiPromptMcqQuiz"
+    static let aiPromptGuidedStudy = "aiPromptGuidedStudy"
+    static let aiGuidedPhaseMeasure = "aiGuidedPhaseMeasure"
+    static let aiGuidedPhasePlan = "aiGuidedPhasePlan"
+    static let aiGuidedPhaseTeach = "aiGuidedPhaseTeach"
+    static let aiGuidedPhasePractice = "aiGuidedPhasePractice"
+    static let aiOutboundConsentAccepted = "aiOutboundConsentAccepted"
+    static let aiConsentedDestinations = "LEARNBOOK_AI_CONSENTED_DESTINATIONS_V2"
+}

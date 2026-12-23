@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LearnBook needs local network access to connect to your configured local AI or Read Aloud server."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "LearnBook cần quyền truy cập mạng cục bộ để kết nối tới máy chủ AI hoặc máy chủ đọc thành tiếng riêng mà bạn cấu hình."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}
